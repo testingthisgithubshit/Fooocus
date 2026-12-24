@@ -4,6 +4,77 @@
 
 # Fooocus
 
+## Revive changes (phase 1, SDXL refresh)
+
+This fork modernizes Fooocus while keeping the same simple "type a prompt, press Generate" workflow. Phase 2 (Flux via GGUF and newer model families) is planned but not included yet.
+
+**Models / presets** (all download links checked, hosted on Hugging Face):
+
+| Preset | Checkpoint | License |
+|---|---|---|
+| default, lcm, lightning | [Juggernaut XL Ragnarok](https://huggingface.co/Kandoo/Juggernaut-XL-Ragnarok) (by KandooAI, "the last SDXL Juggernaut") | CreativeML OpenRAIL-M |
+| realistic | [RealVisXL V5.0 (fp16)](https://huggingface.co/SG161222/RealVisXL_V5.0) | OpenRAIL++ |
+| anime | [WAI Illustrious SDXL v17](https://huggingface.co/LyliaEngine/waiIllustriousSDXL_v170) | CDLA-Permissive-2.0 |
+| animagine (new) | [Animagine XL 4.0](https://huggingface.co/cagliostrolab/animagine-xl-4.0) | OpenRAIL++ |
+| noobai (new) | [NoobAI-XL 1.1](https://huggingface.co/Laxhar/noobai-XL-1.1) | Fair AI Public License 1.0-SD |
+| juggernaut_v9 (new) | [Juggernaut XL v9](https://huggingface.co/RunDiffusion/Juggernaut-XL-v9) | CreativeML OpenRAIL-M |
+| pony_v6, sai, playground_v2.5 | unchanged | see model pages |
+
+If you already have an older default model (e.g. Juggernaut XL v8), Fooocus keeps using it instead of downloading the new one, unless you start with `--always-download-new-model`.
+
+**Dependencies**
+* PyTorch 2.11.0 + torchvision 0.26.0, CUDA 12.8 wheels by default (works on RTX 30/40 and RTX 50 cards; override with the `TORCH_INDEX_URL` env var).
+* transformers 4.57.6 (last 4.x), tokenizers 0.22.2, safetensors 0.7.0, accelerate 1.12.0, onnxruntime 1.23.2, pygit2 1.19.1, and other refreshed pins.
+* Gradio stays at 3.41.2 because the Fooocus UI patches Gradio internals; a compatibility fix makes it work with current FastAPI/Starlette (fixes `TypeError: unhashable type: 'dict'`).
+* numpy stays on 1.26.4 and Pillow on 10.4.0 (required by Gradio 3.41.2 / compiled extras).
+* Python 3.10, 3.11 and 3.12.
+
+**Performance / memory (aimed at 6 GB laptop GPUs)**
+* PyTorch SDPA attention is used by default on GPUs when xformers is not installed.
+* `--always-offload-from-vram` now really frees VRAM (upstream PR #3263).
+* VAE tiling already kicks in automatically on out-of-memory; fp8 weight storage is available via `--unet-in-fp8-e4m3fn` (optional, test quality first).
+
+**Models**
+* Any SDXL-family checkpoint works (SDXL, Pony, Illustrious, NoobAI). The Models tab shows the detected type of the selected base model. SD 1.5 is still only supported as a refiner.
+
+**Face consistency**
+* New **Keep this face** checkbox under the prompt. Upload a face (or pick a saved one) and generations keep that face, using the existing Fooocus FaceSwap (IP-Adapter Face) engine. **Face strength** controls how strongly it is applied.
+* **Save face** stores the reference image, the cropped face and (after first use) the face embedding under `faces/<name>/`. Pick saved faces from the **Saved faces** dropdown.
+
+**Bug fixes ported from open upstream PRs** (thanks to their authors): Starlette/Gradio template fix (#4173), safe metadata parsing with `ast.literal_eval` instead of `eval` (#4207), quoted metadata values (#4226), fit-mode resize padding (#4235), offload fix (#3263). Also credits to the community forks [RuinedFooocus](https://github.com/runew0lf/RuinedFooocus) and [FooocusPlus](https://github.com/DavidDragonsage/FooocusPlus), which showed modern dependency stacks working with the Fooocus UI, and to [mashb1t](https://github.com/mashb1t) for maintaining Fooocus.
+
+**UI**: same layout, slightly cleaner styling (rounded panels, cleaner fonts, clearer Generate button).
+
+### Install and run on Windows (Revive fork)
+
+1. Install [Python 3.10, 3.11 or 3.12 64-bit](https://www.python.org/downloads/) (tick "Add python.exe to PATH") and [Git](https://git-scm.com/).
+2. Clone this fork and switch to the branch:
+   ```
+   git clone -b revive-phase1 https://github.com/testingthisgithubshit/Fooocus.git
+   cd Fooocus
+   ```
+3. Create a virtual environment and install PyTorch (CUDA 12.8) and the requirements:
+   ```
+   py -3.12 -m venv venv
+   venv\Scripts\activate
+   pip install torch==2.11.0 torchvision==0.26.0 --index-url https://download.pytorch.org/whl/cu128
+   pip install -r requirements_versions.txt
+   ```
+4. Start it:
+   ```
+   python launch.py
+   ```
+   Use `python launch.py --preset anime` or `--preset realistic` for the other presets. The first start downloads the preset's model (about 7 GB).
+   Use `python launch.py` rather than `entry_with_update.py` if you do not want the auto-updater to touch your checkout.
+
+To reuse the official Windows package's embedded Python instead, replace its `Fooocus` folder with this checkout and upgrade torch inside `python_embeded`:
+```
+.\python_embeded\python.exe -m pip install torch==2.11.0 torchvision==0.26.0 --index-url https://download.pytorch.org/whl/cu128
+.\python_embeded\python.exe -m pip install -r Fooocus\requirements_versions.txt
+.\python_embeded\python.exe -s Fooocus\launch.py
+```
+
+
 [>>> Click Here to Install Fooocus <<<](#download)
 
 Fooocus is an image generating software (based on [Gradio](https://www.gradio.app/) <a href='https://github.com/gradio-app/gradio'><img src='https://img.shields.io/github/stars/gradio-app/gradio'></a>).
