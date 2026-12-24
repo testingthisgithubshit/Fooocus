@@ -169,6 +169,11 @@ ENABLE_PYTORCH_ATTENTION = False
 if args.attention_pytorch:
     ENABLE_PYTORCH_ATTENTION = True
     XFORMERS_IS_AVAILABLE = False
+elif not XFORMERS_IS_AVAILABLE and not args.attention_split and not args.attention_quad \
+        and cpu_state == CPUState.GPU and hasattr(torch.nn.functional, 'scaled_dot_product_attention'):
+    # Revive: use PyTorch scaled_dot_product_attention (SDPA) by default on GPUs when xformers
+    # is not installed. It is faster and uses less memory than the sub-quadratic fallback.
+    ENABLE_PYTORCH_ATTENTION = True
 
 VAE_DTYPE = torch.float32
 
