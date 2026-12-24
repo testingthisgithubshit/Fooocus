@@ -22,3 +22,4 @@ packaging==25.0
 rembg==2.0.69
 groundingdino-py==0.4.0
 segment_anything==1.0
+nvidia-ml-py==13.620.70

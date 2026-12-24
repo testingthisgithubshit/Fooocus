@@ -9,6 +9,9 @@ import fooocus_version
 import modules.html
 import modules.async_worker as worker
 import modules.face_library as face_library
+import modules.face_tags as face_tags
+
+FACE_TAGS_MAX = 6
 import modules.constants as constants
 import modules.flags as flags
 import modules.gradio_hijack as grh
@@ -158,6 +161,9 @@ with shared.gradio_root:
     inpaint_engine_state = gr.State('empty')
     with gr.Row():
         with gr.Column(scale=2):
+            from modules.system_meters import render_meters_html
+            system_meters = gr.HTML(value=render_meters_html(), elem_id='rv-meters-wrap')
+
             with gr.Row():
                 progress_window = grh.Image(label='Preview', show_label=True, visible=False, height=768,
                                             elem_classes=['main_view'])
@@ -168,6 +174,36 @@ with shared.gradio_root:
             gallery = gr.Gallery(label='Gallery', show_label=False, object_fit='contain', visible=True, height=768,
                                  elem_classes=['resizable_area', 'main_view', 'final_gallery', 'image_gallery'],
                                  elem_id='final_gallery')
+            # Revive: Facebook-tags-style face tagging (detection on CPU)
+            face_tags_state = gr.State([])
+            with gr.Accordion(label='Face tags', open=False, elem_id='face_tags_panel') as face_tags_panel:
+                with gr.Row():
+                    face_tags_enabled = gr.Checkbox(label='Auto-detect faces after generation and on uploads',
+                                                    value=True, container=False, scale=3)
+                    face_tags_scan_gallery = gr.Button(value='Scan gallery', scale=1, min_width=90)
+                face_tags_source = gr.Dropdown(label='Image', choices=[], value=None, visible=False)
+                face_tags_preview = gr.Image(label='Detected faces', type='numpy', interactive=False,
+                                             show_label=False, height=360, visible=False)
+                face_tags_summary = gr.Markdown(value='Faces found in generated or uploaded images will show up here.')
+                ft_rows, ft_thumbs, ft_labels, ft_names, ft_corrects, ft_saves, ft_uses = [], [], [], [], [], [], []
+                for ft_i in range(FACE_TAGS_MAX):
+                    with gr.Row(visible=False) as ft_row:
+                        ft_thumb = gr.Image(label=f'Face {ft_i + 1}', type='numpy', interactive=False,
+                                            show_label=False, height=110, scale=0, min_width=110)
+                        ft_label = gr.Markdown(value='', scale=2)
+                        ft_name = gr.Textbox(label='Name', placeholder="Who's this?", scale=2)
+                        ft_save = gr.Button(value='Save face', scale=1, min_width=80)
+                        ft_correct = gr.Dropdown(label='Correct to', choices=[''] + face_library.list_faces(),
+                                                 value=None, scale=2)
+                        ft_use = gr.Button(value='Use this face', scale=1, min_width=90)
+                    ft_rows.append(ft_row)
+                    ft_thumbs.append(ft_thumb)
+                    ft_labels.append(ft_label)
+                    ft_names.append(ft_name)
+                    ft_saves.append(ft_save)
+                    ft_corrects.append(ft_correct)
+                    ft_uses.append(ft_use)
+
             with gr.Row():
                 with gr.Column(scale=17):
                     prompt = gr.Textbox(show_label=False, placeholder="Type prompt here or paste parameters.", elem_id='positive_prompt',
@@ -1118,6 +1154,194 @@ with shared.gradio_root:
         metadata_import_button.click(trigger_metadata_import, inputs=[metadata_input_image, state_is_generating], outputs=load_data_outputs, queue=False, show_progress=True) \
             .then(style_sorter.sort_styles, inputs=style_selections, outputs=style_selections, queue=False, show_progress=False)
 
+
+        # Revive: face tagging logic
+        def _ft_to_numpy(item):
+            import numpy as _np
+            from PIL import Image as _Image
+            if item is None:
+                return None
+            if isinstance(item, dict):
+                item = item.get('name') or item.get('path') or item.get('image')
+                if isinstance(item, dict):
+                    item = item.get('path')
+            if isinstance(item, (list, tuple)) and len(item) > 0:
+                item = item[0]
+            if isinstance(item, _np.ndarray):
+                return item[:, :, :3]
+            if isinstance(item, str) and os.path.isfile(item):
+                try:
+                    return _np.array(_Image.open(item).convert('RGB'))
+                except Exception:
+                    return None
+            return None
+
+        def _ft_item_name(item, idx):
+            if isinstance(item, dict):
+                item = item.get('name') or item.get('path')
+            if isinstance(item, (list, tuple)) and item:
+                item = item[0]
+            if isinstance(item, str):
+                return f'{idx + 1}: {os.path.basename(item)}'
+            return f'Image {idx + 1}'
+
+        def _ft_render(images, labels_src):
+            """images: list of RGB arrays. Returns UI updates."""
+            entries = []
+            lib = face_tags.library_embeddings()
+            for img_idx, img in enumerate(images):
+                try:
+                    faces = face_tags.detect_faces(img)
+                except Exception as e:
+                    print(f'[Face Tags] detection failed: {e}')
+                    faces = []
+                labels = []
+                for f in faces:
+                    name, score = face_tags.match(f['embedding'], lib)
+                    f['match'] = name
+                    f['score'] = score
+                    f['image_index'] = img_idx
+                    labels.append(name if name else "Who's this?")
+                if faces:
+                    entries.append({'image': img, 'faces': faces, 'labels': labels, 'source': labels_src[img_idx]})
+            return entries
+
+        def _ft_outputs(entries, selected=0, open_panel=None):
+            flat = []
+            for e_i, e in enumerate(entries):
+                for f_i, f in enumerate(e['faces']):
+                    flat.append((e_i, f_i, f))
+            flat = flat[:FACE_TAGS_MAX]
+            out = [{'entries': entries, 'flat': flat}]
+            total = sum(len(e['faces']) for e in entries)
+            if entries:
+                e = entries[min(selected, len(entries) - 1)]
+                preview = face_tags.draw_tags(e['image'], e['faces'], e['labels'])
+                out += [gr.update(visible=True, value=preview)]
+            else:
+                out += [gr.update(visible=False)]
+            if len(entries) > 1:
+                out += [gr.update(visible=True, choices=[(f"{e['source']}", i) for i, e in enumerate(entries)], value=min(selected, len(entries) - 1))]
+            else:
+                out += [gr.update(visible=False, choices=[], value=None)]
+            if total == 0:
+                summary = 'No faces detected.'
+            else:
+                known = sum(1 for _, _, f in flat if f.get('match'))
+                summary = f'Found **{total}** face(s), **{known}** recognised from your saved faces.'
+                if total > FACE_TAGS_MAX:
+                    summary += f' Showing the first {FACE_TAGS_MAX}.'
+            out += [summary]
+            saved = face_library.list_faces()
+            for i in range(FACE_TAGS_MAX):
+                if i < len(flat):
+                    _, f_i, f = flat[i]
+                    if f.get('match'):
+                        label = f"**{f['match']}** ({f['score'] * 100:.0f}% match). Wrong? Correct it or type another name."
+                    else:
+                        label = "**Who's this?** Type a name and press *Save face*."
+                    out += [gr.update(visible=True), gr.update(value=f['crop']), label,
+                            gr.update(value=f.get('match') or ''),
+                            gr.update(choices=[''] + saved, value=None)]
+                else:
+                    out += [gr.update(visible=False), gr.update(value=None), '', gr.update(value=''),
+                            gr.update(choices=[''] + saved, value=None)]
+            out += [gr.update(open=True) if (open_panel and total > 0) else gr.update()]
+            return out
+
+        ft_scan_outputs = [face_tags_state, face_tags_preview, face_tags_source, face_tags_summary]
+        for i in range(FACE_TAGS_MAX):
+            ft_scan_outputs += [ft_rows[i], ft_thumbs[i], ft_labels[i], ft_names[i], ft_corrects[i]]
+        ft_scan_outputs += [face_tags_panel]
+
+        def ft_scan_gallery(enabled, gallery_value):
+            if not enabled:
+                return [gr.update()] * len(ft_scan_outputs)
+            items = gallery_value or []
+            images, labels = [], []
+            for idx, it in enumerate(items):
+                arr = _ft_to_numpy(it)
+                if arr is not None:
+                    images.append(arr)
+                    labels.append(_ft_item_name(it, idx))
+            if not images:
+                return [gr.update()] * len(ft_scan_outputs)
+            entries = _ft_render(images, labels)
+            return _ft_outputs(entries, 0, open_panel=True)
+
+        def ft_scan_upload(enabled, image):
+            if not enabled:
+                return [gr.update()] * len(ft_scan_outputs)
+            arr = _ft_to_numpy(image)
+            if arr is None:
+                return [gr.update()] * len(ft_scan_outputs)
+            entries = _ft_render([arr], ['Uploaded image'])
+            return _ft_outputs(entries, 0, open_panel=True)
+
+        def ft_source_changed(state, idx):
+            entries = (state or {}).get('entries', []) if isinstance(state, dict) else []
+            if not entries or idx is None:
+                return gr.update()
+            try:
+                e = entries[int(idx)]
+            except Exception:
+                return gr.update()
+            return gr.update(value=face_tags.draw_tags(e['image'], e['faces'], e['labels']))
+
+        def ft_save(state, i, name, correct):
+            flat = (state or {}).get('flat', []) if isinstance(state, dict) else []
+            if i >= len(flat):
+                return gr.update(), gr.update(choices=face_library.list_faces()), 'No face selected.'
+            _, _, f = flat[i]
+            chosen = face_library.sanitize_name(correct or '') or face_library.sanitize_name(name or '')
+            if not chosen:
+                return gr.update(), gr.update(choices=face_library.list_faces()), 'Type a name first.'
+            try:
+                saved = face_library.save_face(chosen, f['crop'])
+                if f.get('embedding') is not None:
+                    import numpy as _np
+                    _np.save(os.path.join(face_library.FACES_DIR, saved, 'sface.npy'), f['embedding'])
+                f['match'] = saved
+                f['score'] = 1.0
+            except Exception as e:
+                return gr.update(), gr.update(choices=face_library.list_faces()), f'Could not save face: {e}'
+            return (f"**{saved}** saved to your face library.",
+                    gr.update(choices=face_library.list_faces(), value=saved),
+                    f'Saved face **{saved}**.')
+
+        def ft_use(state, i):
+            flat = (state or {}).get('flat', []) if isinstance(state, dict) else []
+            if i >= len(flat):
+                return gr.update(), gr.update(), gr.update(), gr.update(), gr.update()
+            _, _, f = flat[i]
+            name = f.get('match')
+            return (gr.update(value=True), gr.update(visible=True), gr.update(value=f['crop']),
+                    gr.update(choices=face_library.list_faces(), value=name if name in face_library.list_faces() else None),
+                    f'Using this face{" (**" + name + "**)" if name else ""}. Press Generate.')
+
+        face_tags_scan_gallery.click(ft_scan_gallery, inputs=[face_tags_enabled, gallery], outputs=ft_scan_outputs,
+                                     queue=False, show_progress=False)
+
+        for up_comp in [uov_input_image] + ip_images + [inpaint_input_image, enhance_input_image, face_image]:
+            up_comp.upload(ft_scan_upload, inputs=[face_tags_enabled, up_comp], outputs=ft_scan_outputs,
+                           queue=False, show_progress=False)
+
+        face_tags_source.change(ft_source_changed, inputs=[face_tags_state, face_tags_source],
+                                outputs=face_tags_preview, queue=False, show_progress=False)
+
+        ft_use_outputs = [keep_face_checkbox, face_panel, face_image, saved_face_dropdown, face_status]
+        for i in range(FACE_TAGS_MAX):
+            ft_saves[i].click(lambda st, n, c, i=i: ft_save(st, i, n, c),
+                              inputs=[face_tags_state, ft_names[i], ft_corrects[i]],
+                              outputs=[ft_labels[i], saved_face_dropdown, face_tags_summary],
+                              queue=False, show_progress=False)
+            ft_corrects[i].change(lambda st, n, c, i=i: ft_save(st, i, n, c) if c else (gr.update(), gr.update(), gr.update()),
+                                  inputs=[face_tags_state, ft_names[i], ft_corrects[i]],
+                                  outputs=[ft_labels[i], saved_face_dropdown, face_tags_summary],
+                                  queue=False, show_progress=False)
+            ft_uses[i].click(lambda st, i=i: ft_use(st, i), inputs=[face_tags_state], outputs=ft_use_outputs,
+                             queue=False, show_progress=False)
+
         generate_button.click(lambda: (gr.update(visible=True, interactive=True), gr.update(visible=True, interactive=True), gr.update(visible=False, interactive=False), [], True),
                               outputs=[stop_button, skip_button, generate_button, gallery, state_is_generating]) \
             .then(fn=refresh_seed, inputs=[seed_random, image_seed], outputs=image_seed) \
@@ -1126,6 +1350,7 @@ with shared.gradio_root:
             .then(lambda: (gr.update(visible=True, interactive=True), gr.update(visible=False, interactive=False), gr.update(visible=False, interactive=False), False),
                   outputs=[generate_button, stop_button, skip_button, state_is_generating]) \
             .then(fn=update_history_link, outputs=history_link) \
+            .then(fn=ft_scan_gallery, inputs=[face_tags_enabled, gallery], outputs=ft_scan_outputs, queue=False, show_progress=False) \
             .then(fn=lambda: None, _js='playNotification').then(fn=lambda: None, _js='refresh_grid_delayed')
 
         reset_button.click(lambda: [worker.AsyncTask(args=[]), False, gr.update(visible=True, interactive=True)] +
@@ -1196,6 +1421,9 @@ def dump_default_english_config():
 
 
 # dump_default_english_config()
+
+from modules.system_meters import register_routes
+register_routes(shared.gradio_root)
 
 shared.gradio_root.launch(
     inbrowser=args_manager.args.in_browser,
