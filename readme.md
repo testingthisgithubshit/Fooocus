@@ -52,6 +52,24 @@ If you already have an older default model (e.g. Juggernaut XL v8), Fooocus keep
 **System meters**
 * A compact row above the preview shows CPU %, RAM used/total, GPU name, GPU utilization % and VRAM used/total, refreshed every 1.5 s. GPU stats come from NVML (`nvidia-ml-py`), with a `torch.cuda` fallback for memory; without an NVIDIA GPU it shows "GPU none detected".
 
+**Benchmark / "Will it run?"**
+* New **Benchmark** tab (before Advanced). It shows this machine (CPU threads, RAM, GPU name and VRAM) and runs a short test render (512 or 768 px, 6 steps by default, fixed seed) for each selected installed checkpoint, or all installed ones.
+* The table lists s/it, total time, load time, peak VRAM, peak RAM, and a rating: 🟢 ≤ 2 s/it, 🟡 ≤ 6 s/it, 🔴 slower on GPU (on CPU: 🟡 ≤ 20 s/it, otherwise 🔴). **Cancel** stops after the current step. Results are saved to `benchmark_results.json` (not committed) so they stay after a restart.
+* For models that are not downloaded yet, an **Estimated fit** column gives a static guess from file size and model type compared with your VRAM.
+
+**Variations**
+* A collapsible **Variations** panel under the gallery: drop an image, choose *Vary (Subtle)* or *Vary (Strong)*, pick how many (1–8), and press **Make variations**. Tick **New style** to restyle them with a style of your choice. It uses the normal Fooocus Vary path, so the prompt and other settings still apply.
+
+**Face expressions**
+* New **Expressions** tab: pick a saved face (or upload one), tick expressions (neutral, happy, laughing, sad, angry, surprised, thinking, crying, winking, scared), optionally add a description, and generate a pack.
+* It is prompt-driven and keeps the face with the same FaceSwap (IP-Adapter Face) engine as *Keep this face*, so no extra models are downloaded. The likeness is approximate; expression strength depends on the model.
+* Packs are saved to `outputs/expressions/<face>/<expression>.png` with a `manifest.json` (face, model, seed, prompts) for later use by a shorts tool.
+* `modules/expressions.py` has a hook (`EXPRESSION_BACKEND` / `apply_expression_backend`) to plug in a LivePortrait-style expression transfer backend later. LivePortrait is not included.
+
+**NSFW-capable presets and streaming blur**
+* Two optional presets (not downloaded unless you start with them): `cyberrealistic_pony` ([CyberRealistic Pony V18](https://huggingface.co/cyberdelia/CyberRealisticPony), CreativeML OpenRAIL-M per the HF model card; about 6.9 GB, uses the Pony VAE) and `pony_realism` ([Pony Realism v2.1](https://huggingface.co/LyliaEngine/ponyRealism_v21MainVAE), CDLA-Permissive-2.0; about 7.1 GB). Use them only where legal and follow each model's license.
+* **Blur NSFW previews** checkbox (off by default) blurs the preview and gallery images for streaming; click an image to reveal it, click again to blur it. It blurs all previews until clicked, because the built-in SD safety checker model is about 1.2 GB and there is no small, reliable NSFW classifier bundled.
+
 **UI**: same layout, slightly cleaner styling (rounded panels, cleaner fonts, clearer Generate button).
 
 ### Install and run on Windows (Revive fork)
