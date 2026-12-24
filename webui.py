@@ -8,6 +8,7 @@ import modules.config
 import fooocus_version
 import modules.html
 import modules.async_worker as worker
+import modules.face_library as face_library
 import modules.constants as constants
 import modules.flags as flags
 import modules.gradio_hijack as grh
@@ -203,6 +204,67 @@ with shared.gradio_root:
                 input_image_checkbox = gr.Checkbox(label='Input Image', value=modules.config.default_image_prompt_checkbox, container=False, elem_classes='min_check')
                 enhance_checkbox = gr.Checkbox(label='Enhance', value=modules.config.default_enhance_checkbox, container=False, elem_classes='min_check')
                 advanced_checkbox = gr.Checkbox(label='Advanced', value=modules.config.default_advanced_checkbox, container=False, elem_classes='min_check')
+            # Revive: one-click face consistency + named face library
+            with gr.Row(elem_classes='advanced_check_row'):
+                keep_face_checkbox = gr.Checkbox(label='Keep this face', value=False, container=False,
+                                                 elem_classes='min_check')
+            with gr.Accordion(label='Face', open=True, visible=False, elem_id='face_panel') as face_panel:
+                with gr.Row():
+                    with gr.Column(scale=1, min_width=160):
+                        face_image = grh.Image(label='Face reference', source='upload', type='numpy',
+                                               height=220, elem_id='face_reference_image')
+                    with gr.Column(scale=2):
+                        with gr.Row():
+                            saved_face_dropdown = gr.Dropdown(label='Saved faces', choices=face_library.list_faces(),
+                                                              value=None, scale=3)
+                            face_refresh_button = gr.Button(value='\U0001f504', scale=0, min_width=40,
+                                                            elem_classes='refresh_button')
+                        with gr.Row():
+                            face_name = gr.Textbox(label='Name', placeholder='e.g. My character', scale=3)
+                            face_save_button = gr.Button(value='Save face', scale=1, min_width=80)
+                            face_delete_button = gr.Button(value='Delete', scale=0, min_width=60)
+                        face_weight = gr.Slider(label='Face strength', minimum=0.0, maximum=1.5, step=0.01,
+                                                value=0.75, info='How strongly the saved face is kept.')
+                        face_status = gr.Markdown(value='')
+                gr.HTML('<small>Upload a clear photo of a face (or pick a saved one), tick <b>Keep this face</b>, '
+                        'and every generation will try to keep that face. Uses the Fooocus FaceSwap (IP-Adapter) engine.</small>')
+
+            keep_face_checkbox.change(lambda x: gr.update(visible=x), inputs=keep_face_checkbox,
+                                      outputs=face_panel, queue=False, show_progress=False)
+
+            def saved_face_selected(name):
+                img = face_library.load_face(name)
+                if img is None:
+                    return gr.update(), gr.update()
+                return gr.update(value=img), f'Loaded saved face **{name}**.'
+
+            saved_face_dropdown.change(saved_face_selected, inputs=saved_face_dropdown,
+                                       outputs=[face_image, face_status], queue=False, show_progress=False)
+            face_refresh_button.click(lambda: gr.update(choices=face_library.list_faces()), outputs=saved_face_dropdown,
+                                      queue=False, show_progress=False)
+
+            def face_save_clicked(name, image, selected):
+                try:
+                    if image is None and selected:
+                        image = face_library.load_face(selected)
+                    saved = face_library.save_face(name, image)
+                    return gr.update(choices=face_library.list_faces(), value=saved), f'Saved face **{saved}**.'
+                except Exception as e:
+                    return gr.update(choices=face_library.list_faces()), f'Could not save face: {e}'
+
+            face_save_button.click(face_save_clicked, inputs=[face_name, face_image, saved_face_dropdown],
+                                   outputs=[saved_face_dropdown, face_status], queue=False, show_progress=False)
+
+            def face_delete_clicked(selected):
+                if selected:
+                    face_library.delete_face(selected)
+                    return gr.update(choices=face_library.list_faces(), value=None), f'Deleted face **{selected}**.'
+                return gr.update(choices=face_library.list_faces()), 'Pick a saved face to delete.'
+
+            face_delete_clicked_outputs = [saved_face_dropdown, face_status]
+            face_delete_button.click(face_delete_clicked, inputs=saved_face_dropdown,
+                                     outputs=face_delete_clicked_outputs, queue=False, show_progress=False)
+
             with gr.Row(visible=modules.config.default_image_prompt_checkbox) as image_input_panel:
                 with gr.Tabs(selected=modules.config.default_selected_image_input_tab_id):
                     with gr.Tab(label='Upscale or Variation', id='uov_tab') as uov_tab:
@@ -1006,6 +1068,7 @@ with shared.gradio_root:
                   enhance_input_image, enhance_checkbox, enhance_uov_method, enhance_uov_processing_order,
                   enhance_uov_prompt_type]
         ctrls += enhance_ctrls
+        ctrls += [keep_face_checkbox, face_image, saved_face_dropdown, face_weight]
 
         def parse_meta(raw_prompt_txt, is_generating):
             loaded_json = None

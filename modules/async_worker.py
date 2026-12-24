@@ -154,11 +154,77 @@ class AsyncTask:
                     enhance_inpaint_erode_or_dilate,
                     enhance_mask_invert
                 ])
+        # Revive: face consistency ("Keep this face")
+        self.keep_face = bool(args.pop()) if len(args) > 0 else False
+        face_image = args.pop() if len(args) > 0 else None
+        face_saved_name = args.pop() if len(args) > 0 else None
+        face_weight = float(args.pop()) if len(args) > 0 else 0.75
+        self.keep_face_name = None
+        if self.keep_face:
+            if face_image is None and face_saved_name:
+                from modules import face_library
+                face_image = face_library.load_face(face_saved_name)
+            if face_image is not None:
+                from modules import face_library
+                if face_saved_name and face_library.sanitize_name(face_saved_name) in face_library.list_faces():
+                    saved_img = face_library.load_face(face_saved_name)
+                    if saved_img is not None and saved_img.shape == face_image.shape \
+                            and bool((saved_img == face_image).all()):
+                        self.keep_face_name = face_library.sanitize_name(face_saved_name)
+                stop_at, _ = flags.default_parameters[flags.cn_ip_face]
+                self.cn_tasks[flags.cn_ip_face].append([face_image, stop_at, face_weight])
+                self.keep_face_active = True
+            else:
+                print('[Face] "Keep this face" is on, but no face image or saved face was selected. Ignoring.')
+                self.keep_face_active = False
+        else:
+            self.keep_face_active = False
+
         self.should_enhance = self.enhance_checkbox and (self.enhance_uov_method != disabled.casefold() or len(self.enhance_ctrls) > 0)
         self.images_to_enhance_count = 0
         self.enhance_stats = {}
 
 async_tasks = []
+
+
+
+def _face_cache_key(ip_adapter_face_path):
+    return os.path.basename(str(ip_adapter_face_path))
+
+
+def _load_cached_face_embedding(async_task, ip_adapter_face_path):
+    try:
+        import torch
+        from modules import face_library
+        p = face_library.embedding_path(async_task.keep_face_name)
+        if p and os.path.isfile(p):
+            data = torch.load(p, map_location='cpu', weights_only=True)
+            key = _face_cache_key(ip_adapter_face_path)
+            if isinstance(data, dict) and key in data:
+                print(f'[Face] Using cached face embedding for "{async_task.keep_face_name}"')
+                return data[key]
+    except Exception as e:
+        print(f'[Face] Could not read cached embedding: {e}')
+    return None
+
+
+def _save_cached_face_embedding(async_task, ip_adapter_face_path, value):
+    try:
+        import torch
+        from modules import face_library
+        p = face_library.embedding_path(async_task.keep_face_name)
+        if not p or not os.path.isdir(os.path.dirname(p)):
+            return
+        data = {}
+        if os.path.isfile(p):
+            try:
+                data = torch.load(p, map_location='cpu', weights_only=True)
+            except Exception:
+                data = {}
+        data[_face_cache_key(ip_adapter_face_path)] = value
+        torch.save(data, p)
+    except Exception as e:
+        print(f'[Face] Could not cache embedding: {e}')
 
 
 class EarlyReturnException(BaseException):
@@ -437,7 +503,16 @@ def worker():
             # https://github.com/tencent-ailab/IP-Adapter/blob/d580c50a291566bbf9fc7ac0f760506607297e6d/README.md?plain=1#L75
             cn_img = resize_image(cn_img, width=224, height=224, resize_mode=0)
 
-            task[0] = ip_adapter.preprocess(cn_img, ip_adapter_path=ip_adapter_face_path)
+            cached = _load_cached_face_embedding(async_task, ip_adapter_face_path) \
+                if getattr(async_task, 'keep_face_name', None) and task is async_task.cn_tasks[flags.cn_ip_face][-1] \
+                and async_task.keep_face_active else None
+            if cached is not None:
+                task[0] = cached
+            else:
+                task[0] = ip_adapter.preprocess(cn_img, ip_adapter_path=ip_adapter_face_path)
+                if getattr(async_task, 'keep_face_name', None) and async_task.keep_face_active \
+                        and task is async_task.cn_tasks[flags.cn_ip_face][-1]:
+                    _save_cached_face_embedding(async_task, ip_adapter_face_path, task[0])
             if async_task.debugging_cn_preprocessor:
                 yield_result(async_task, cn_img, current_progress, async_task.black_out_nsfw, do_not_show_finished_images=True)
         all_ip_tasks = async_task.cn_tasks[flags.cn_ip] + async_task.cn_tasks[flags.cn_ip_face]
@@ -1141,6 +1216,11 @@ def worker():
                 async_task, base_model_additional_loras, clip_vision_path, controlnet_canny_path, controlnet_cpds_path,
                 goals, inpaint_head_model_path, inpaint_image, inpaint_mask, inpaint_parameterized, ip_adapter_face_path,
                 ip_adapter_path, ip_negative_path, skip_prompt_processing, use_synthetic_refiner)
+
+        if async_task.keep_face_active and 'cn' not in goals:
+            goals.append('cn')
+            progressbar(async_task, 1, 'Downloading face models ...')
+            clip_vision_path, ip_negative_path, ip_adapter_face_path = modules.config.downloading_ip_adapters('face')
 
         # Load or unload CNs
         progressbar(async_task, current_progress, 'Loading control models ...')
