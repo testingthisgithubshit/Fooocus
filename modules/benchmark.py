@@ -1,0 +1,247 @@
+"""Revive: benchmark / "Will it run?" helpers.
+
+Runs short test renders for installed checkpoints through Fooocus' own pipeline, records
+speed and memory, rates each model for this machine and stores results in a JSON file.
+"""
+import json
+import os
+import platform
+import threading
+import time
+
+import psutil
+
+import modules.config
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+RESULTS_PATH = os.path.join(ROOT, 'benchmark_results.json')
+
+_cancel = threading.Event()
+_running = threading.Lock()
+
+
+def request_cancel():
+    _cancel.set()
+
+
+def hardware_info() -> dict:
+    vm = psutil.virtual_memory()
+    info = {
+        'cpu': platform.processor() or platform.machine(),
+        'cpu_threads': os.cpu_count(),
+        'ram_total_gb': round(vm.total / 1024 ** 3, 1),
+        'gpu_name': None,
+        'vram_total_gb': None,
+        'device': 'cpu',
+    }
+    try:
+        import torch
+        if torch.cuda.is_available():
+            props = torch.cuda.get_device_properties(0)
+            info['gpu_name'] = props.name
+            info['vram_total_gb'] = round(props.total_memory / 1024 ** 3, 1)
+            info['device'] = 'cuda'
+    except Exception:
+        pass
+    return info
+
+
+def _model_path(name):
+    from modules.util import get_file_from_folder_list
+    p = get_file_from_folder_list(name, modules.config.paths_checkpoints)
+    return p if p and os.path.isfile(p) else None
+
+
+def estimate_fit(name: str, hw: dict = None) -> str:
+    """Static estimate from file size / type, for models that are not benchmarked."""
+    hw = hw or hardware_info()
+    p = _model_path(name)
+    if p is None:
+        return 'not downloaded'
+    size_gb = os.path.getsize(p) / 1024 ** 3
+    try:
+        from modules.model_type import detect_model_type
+        mtype = detect_model_type(p)
+    except Exception:
+        mtype = ''
+    if 'Flux' in mtype:
+        return 'unsupported (Flux, phase 2)'
+    if hw['device'] != 'cuda':
+        return 'CPU only: works but very slow'
+    vram = hw['vram_total_gb'] or 0
+    # SDXL fp16 weights are ~6.5 GB; Fooocus streams layers, so smaller cards still run it.
+    if size_gb <= 3.5:  # fp8 / compact files
+        need_ok, need_slow = 4.0, 3.0
+    else:
+        need_ok, need_slow = 6.0, 4.0
+    if vram >= need_ok:
+        return 'estimated: good'
+    if vram >= need_slow:
+        return 'estimated: slow (low VRAM offloading)'
+    return 'estimated: very slow / may fail'
+
+
+def rate(seconds_per_it, peak_vram_gb, hw) -> str:
+    if seconds_per_it is None:
+        return 'failed'
+    if hw['device'] == 'cuda':
+        if seconds_per_it <= 2.0:
+            return 'green'
+        if seconds_per_it <= 6.0:
+            return 'yellow'
+        return 'red'
+    if seconds_per_it <= 20:
+        return 'yellow'
+    return 'red'
+
+
+def load_results() -> dict:
+    try:
+        with open(RESULTS_PATH, 'r', encoding='utf-8') as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def save_results(data: dict):
+    tmp = RESULTS_PATH + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump(data, f, indent=2)
+    os.replace(tmp, RESULTS_PATH)
+
+
+class _StepTimer:
+    def __init__(self):
+        self.times = []
+        self.last = None
+
+    def __call__(self, step, x0, x, total_steps):
+        now = time.perf_counter()
+        if self.last is not None:
+            self.times.append(now - self.last)
+        self.last = now
+        if _cancel.is_set():
+            import ldm_patched.modules.model_management as mm
+            mm.interrupt_current_processing()
+
+
+def benchmark_model(name: str, size: int = 768, steps: int = 6, seed: int = 1234) -> dict:
+    hw = hardware_info()
+    res = {'model': name, 'size': size, 'steps': steps, 'seconds_per_it': None, 'total_seconds': None,
+           'load_seconds': None, 'peak_vram_gb': None, 'peak_ram_gb': None, 'status': 'ok',
+           'time': time.strftime('%Y-%m-%d %H:%M:%S')}
+    if _model_path(name) is None:
+        res['status'] = 'not downloaded'
+        return res
+    ram_peak = [psutil.Process().memory_info().rss]
+    stop_monitor = threading.Event()
+
+    def monitor():
+        while not stop_monitor.is_set():
+            ram_peak[0] = max(ram_peak[0], psutil.Process().memory_info().rss)
+            time.sleep(0.2)
+
+    t = threading.Thread(target=monitor, daemon=True)
+    t.start()
+    try:
+        import torch
+        import modules.default_pipeline as pipeline
+        if hw['device'] == 'cuda':
+            torch.cuda.reset_peak_memory_stats()
+        t0 = time.perf_counter()
+        pipeline.refresh_everything(refiner_model_name='None', base_model_name=name, loras=[])
+        pipeline.assert_model_integrity()
+        res['load_seconds'] = round(time.perf_counter() - t0, 2)
+        if _cancel.is_set():
+            res['status'] = 'cancelled'
+            return res
+        positive = pipeline.clip_encode(['a photo of a lighthouse on a cliff at sunset'])
+        negative = pipeline.clip_encode([''])
+        timer = _StepTimer()
+        t1 = time.perf_counter()
+        imgs = pipeline.process_diffusion(
+            positive_cond=positive, negative_cond=negative, steps=steps, switch=steps,
+            width=size, height=size, image_seed=seed, callback=timer,
+            sampler_name='dpmpp_2m_sde_gpu', scheduler_name='karras', cfg_scale=5.0, disable_preview=True)
+        total = time.perf_counter() - t1
+        res['total_seconds'] = round(total, 2)
+        if timer.times:
+            res['seconds_per_it'] = round(sum(timer.times) / len(timer.times), 3)
+        else:
+            res['seconds_per_it'] = round(total / max(steps, 1), 3)
+        if hw['device'] == 'cuda':
+            res['peak_vram_gb'] = round(torch.cuda.max_memory_allocated() / 1024 ** 3, 2)
+        if _cancel.is_set():
+            res['status'] = 'cancelled'
+    except Exception as e:
+        msg = str(e)
+        if _cancel.is_set() or 'interrupt' in msg.lower():
+            res['status'] = 'cancelled'
+        else:
+            res['status'] = 'failed: ' + msg[:160]
+    finally:
+        stop_monitor.set()
+        ram_peak[0] = max(ram_peak[0], psutil.Process().memory_info().rss)
+        res['peak_ram_gb'] = round(ram_peak[0] / 1024 ** 3, 2)
+    return res
+
+
+def run_benchmarks(models, size=768, steps=6, progress=None):
+    """Generator yielding (table_rows, status_text) after each model."""
+    if not _running.acquire(blocking=False):
+        yield None, 'A benchmark is already running.'
+        return
+    try:
+        _cancel.clear()
+        hw = hardware_info()
+        data = load_results()
+        data.setdefault('hardware', hw)
+        data['hardware'] = hw
+        data.setdefault('results', {})
+        models = [m for m in models if m and m != 'None']
+        for i, name in enumerate(models):
+            if _cancel.is_set():
+                break
+            if progress:
+                progress(i / max(len(models), 1), f'Benchmarking {name} ...')
+            r = benchmark_model(name, size=int(size), steps=int(steps))
+            r['rating'] = rate(r['seconds_per_it'], r['peak_vram_gb'], hw) if r['status'] == 'ok' else r['status']
+            data['results'][name] = r
+            save_results(data)
+            yield build_table(hw), f'{i + 1}/{len(models)}: {name} -> {r["rating"]}'
+        status = 'Cancelled.' if _cancel.is_set() else 'Benchmark finished.'
+        yield build_table(hw), status
+    finally:
+        _running.release()
+
+
+RATING_ICON = {'green': '🟢 green', 'yellow': '🟡 yellow', 'red': '🔴 red'}
+
+TABLE_HEADERS = ['Model', 'Status / rating', 's/it', 'Total s', 'Load s', 'Peak VRAM GB', 'Peak RAM GB', 'Estimated fit', 'Size GB']
+
+
+def build_table(hw=None):
+    hw = hw or hardware_info()
+    data = load_results()
+    results = data.get('results', {})
+    rows = []
+    names = list(modules.config.model_filenames)
+    for name in names:
+        p = _model_path(name)
+        size = round(os.path.getsize(p) / 1024 ** 3, 2) if p else None
+        r = results.get(name)
+        if p is None and r is None:
+            continue
+        if r:
+            rating = r.get('rating', '')
+            rows.append([name, RATING_ICON.get(rating, rating), r.get('seconds_per_it'), r.get('total_seconds'),
+                         r.get('load_seconds'), r.get('peak_vram_gb'), r.get('peak_ram_gb'), estimate_fit(name, hw), size])
+        else:
+            rows.append([name, 'not benchmarked', None, None, None, None, None, estimate_fit(name, hw), size])
+    return rows
+
+
+def hardware_text() -> str:
+    hw = hardware_info()
+    gpu = f"{hw['gpu_name']} ({hw['vram_total_gb']} GB VRAM)" if hw['gpu_name'] else 'no NVIDIA GPU (CPU mode)'
+    return f"**This machine:** {hw['cpu_threads']} CPU threads, {hw['ram_total_gb']} GB RAM, GPU: {gpu}"
