@@ -716,8 +716,25 @@ with shared.gradio_root:
             with gr.Tab(label='Models'):
                 with gr.Group():
                     with gr.Row():
-                        base_model = gr.Dropdown(label='Base Model (SDXL only)', choices=modules.config.model_filenames, value=modules.config.default_base_model_name, show_label=True)
+                        base_model = gr.Dropdown(label='Base Model (SDXL family: SDXL, Pony, Illustrious, NoobAI)', choices=modules.config.model_filenames, value=modules.config.default_base_model_name, show_label=True)
                         refiner_model = gr.Dropdown(label='Refiner (SDXL or SD 1.5)', choices=['None'] + modules.config.model_filenames, value=modules.config.default_refiner_model_name, show_label=True)
+
+                        def describe_base_model(name):
+                            try:
+                                from modules.util import get_file_from_folder_list
+                                from modules.model_type import detect_model_type
+                                fn = get_file_from_folder_list(name, modules.config.paths_checkpoints)
+                                if not fn or not os.path.isfile(fn):
+                                    return ''
+                                return f'<small>Detected type: <b>{detect_model_type(fn)}</b></small>'
+                            except Exception:
+                                return ''
+
+                        base_model_type_info = gr.HTML(value='', elem_id='base_model_type_info')
+                        base_model.change(describe_base_model, inputs=base_model, outputs=base_model_type_info,
+                                          queue=False, show_progress=False)
+                        shared.gradio_root.load(describe_base_model, inputs=base_model, outputs=base_model_type_info,
+                                                show_progress=False)
 
                     refiner_switch = gr.Slider(label='Refiner Switch At', minimum=0.1, maximum=1.0, step=0.0001,
                                                info='Use 0.4 for SD1.5 realistic models; '
