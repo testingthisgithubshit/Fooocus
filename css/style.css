@@ -416,3 +416,82 @@ div:has(> #positive_prompt) {
 #inpaint_brush_color input[type=color]{
   background: none;
 }
+/* ===== Revive UI refresh: cleaner, modern look, same layout ===== */
+:root {
+  --rv-radius: 12px;
+  --rv-accent: #ff6a3d;
+}
+
+gradio-app, .gradio-container {
+  font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif !important;
+}
+
+.gradio-container {
+  max-width: 1680px !important;
+}
+
+/* softer cards and inputs */
+.gradio-container .block,
+.gradio-container .form {
+  border-radius: var(--rv-radius) !important;
+}
+
+.gradio-container input[type="text"],
+.gradio-container textarea,
+.gradio-container .gr-box,
+.gradio-container .wrap-inner {
+  border-radius: 10px !important;
+}
+
+#positive_prompt textarea,
+#negative_prompt textarea {
+  font-size: 15px !important;
+  line-height: 1.45 !important;
+  padding: 12px 14px !important;
+}
+
+/* primary action */
+#generate_button {
+  border-radius: 10px !important;
+  font-weight: 600 !important;
+  letter-spacing: 0.2px;
+  min-height: 64px !important;
+  transition: transform 0.08s ease, filter 0.15s ease;
+}
+
+#generate_button:hover {
+  filter: brightness(1.08);
+}
+
+#generate_button:active {
+  transform: scale(0.985);
+}
+
+/* checkbox row: give the toggles a pill feel */
+.advanced_check_row {
+  gap: 14px !important;
+  padding: 2px 4px !important;
+}
+
+/* face panel */
+#face_panel {
+  border-radius: var(--rv-radius) !important;
+}
+
+#face_reference_image {
+  border-radius: 10px !important;
+}
+
+#base_model_type_info {
+  opacity: 0.8;
+  margin-top: -6px;
+}
+
+/* galleries */
+.image_gallery {
+  border-radius: var(--rv-radius) !important;
+}
+
+.refresh_button {
+  border-radius: 8px !important;
+}
