@@ -58,6 +58,14 @@ def reload_javascript():
     css = css_html()
 
     def template_response(*args, **kwargs):
+        # Gradio 3.41.2 calls the old Starlette signature: TemplateResponse(name, context).
+        # Starlette >= 0.29 expects TemplateResponse(request, name, context), so the context
+        # dict ends up being used as the template name ("TypeError: unhashable type: 'dict'").
+        if len(args) > 1 and isinstance(args[0], str) and isinstance(args[1], dict):
+            context = args[1]
+            request = context.get("request")
+            if request is not None:
+                args = (request, args[0], context) + tuple(args[2:])
         res = GradioTemplateResponseOriginal(*args, **kwargs)
         res.body = res.body.replace(b'</head>', f'{js}</head>'.encode("utf8"))
         res.body = res.body.replace(b'</body>', f'{css}</body>'.encode("utf8"))

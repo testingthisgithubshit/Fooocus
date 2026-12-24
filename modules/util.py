@@ -83,20 +83,15 @@ def resize_image(im, width, height, resize_mode=1):
         src_w = width if ratio < src_ratio else im.width * height // im.height
         src_h = height if ratio >= src_ratio else im.height * width // im.width
 
-        resized = resize(im, src_w, src_h)
-        res = Image.new("RGB", (width, height))
-        res.paste(resized, box=(width // 2 - src_w // 2, height // 2 - src_h // 2))
-
-        if ratio < src_ratio:
-            fill_height = height // 2 - src_h // 2
-            if fill_height > 0:
-                res.paste(resized.resize((width, fill_height), box=(0, 0, width, 0)), box=(0, 0))
-                res.paste(resized.resize((width, fill_height), box=(0, resized.height, width, resized.height)), box=(0, fill_height + src_h))
-        elif ratio > src_ratio:
-            fill_width = width // 2 - src_w // 2
-            if fill_width > 0:
-                res.paste(resized.resize((fill_width, height), box=(0, 0, 0, height)), box=(0, 0))
-                res.paste(resized.resize((fill_width, height), box=(resized.width, 0, resized.width, height)), box=(fill_width + src_w, 0))
+        src_w, src_h = max(1, src_w), max(1, src_h)
+        resized = resize(im, src_w, src_h).convert("RGB")
+        left = width // 2 - src_w // 2
+        top = height // 2 - src_h // 2
+        return np.pad(
+            np.asarray(resized),
+            ((top, height - src_h - top), (left, width - src_w - left), (0, 0)),
+            mode="edge",
+        )
 
     return np.array(res)
 
@@ -214,7 +209,15 @@ def calculate_sha256(filename) -> str:
 
 
 def quote(text):
-    if ',' not in str(text) and '\n' not in str(text) and ':' not in str(text):
+    rendered = str(text)
+    # unquote() json-decodes any value that starts and ends with a quote.
+    # A value that is already quoted has to be encoded, or those quotes are dropped.
+    if (
+        ',' not in rendered
+        and '\n' not in rendered
+        and ':' not in rendered
+        and not (len(rendered) >= 2 and rendered[0] == '"' and rendered[-1] == '"')
+    ):
         return text
 
     return json.dumps(text, ensure_ascii=False)
