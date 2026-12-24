@@ -509,3 +509,14 @@ gradio-app, .gradio-container {
 #rv-meters .rv-warm { border-color: #e0a800; }
 #rv-meters .rv-hot { border-color: #e04a3a; }
 #rv-meters .rv-muted { opacity: 0.6; }
+
+/* Revive: streaming mode - blur previews/results until clicked */
+body.rv-blur-previews .image_gallery img,
+body.rv-blur-previews .main_view img {
+  filter: blur(28px);
+  transition: filter 0.2s ease;
+}
+body.rv-blur-previews .image_gallery img.rv-revealed,
+body.rv-blur-previews .main_view img.rv-revealed {
+  filter: none;
+}

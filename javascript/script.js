@@ -261,3 +261,12 @@ function htmlDecode(input) {
   var doc = new DOMParser().parseFromString(input, "text/html");
   return doc.documentElement.textContent;
 }
+// Revive: click a blurred preview/result to reveal it (Blur NSFW previews / streaming mode)
+document.addEventListener('click', function (e) {
+    const t = e.target;
+    if (t && t.tagName === 'IMG' && document.body.classList.contains('rv-blur-previews')) {
+        if (t.closest('.image_gallery') || t.closest('.main_view')) {
+            t.classList.toggle('rv-revealed');
+        }
+    }
+}, true);
