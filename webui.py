@@ -10,6 +10,8 @@ import modules.html
 import modules.async_worker as worker
 import modules.face_library as face_library
 import modules.face_tags as face_tags
+import modules.benchmark as benchmark
+import modules.expressions as expressions
 
 FACE_TAGS_MAX = 6
 import modules.constants as constants
@@ -174,6 +176,26 @@ with shared.gradio_root:
             gallery = gr.Gallery(label='Gallery', show_label=False, object_fit='contain', visible=True, height=768,
                                  elem_classes=['resizable_area', 'main_view', 'final_gallery', 'image_gallery'],
                                  elem_id='final_gallery')
+            # Revive: simple variations panel
+            with gr.Accordion(label='Variations', open=False, elem_id='variations_panel'):
+                with gr.Row():
+                    var_image = grh.Image(label='Drop an image', source='upload', type='numpy', height=220,
+                                          scale=1, min_width=200)
+                    with gr.Column(scale=2):
+                        var_mode = gr.Radio(label='Variation', choices=[flags.subtle_variation, flags.strong_variation],
+                                            value=flags.subtle_variation)
+                        with gr.Row():
+                            var_count = gr.Slider(label='How many', minimum=1, maximum=8, step=1, value=4)
+                            var_new_style = gr.Checkbox(label='New style', value=False)
+                        var_style = gr.Dropdown(label='Style', choices=sorted(modules.sdxl_styles.styles.keys()),
+                                                value=None, visible=False)
+                        var_go = gr.Button(value='Make variations', variant='primary')
+                gr.HTML('<small>Drop an image and press <b>Make variations</b>. Uses Fooocus Vary. '
+                        'Tick <b>New style</b> to restyle the variations with a style of your choice. '
+                        'Add a prompt above if you want to steer the result.</small>')
+                var_new_style.change(lambda x: gr.update(visible=x), inputs=var_new_style, outputs=var_style,
+                                     queue=False, show_progress=False)
+
             # Revive: Facebook-tags-style face tagging (detection on CPU)
             face_tags_state = gr.State([])
             with gr.Accordion(label='Face tags', open=False, elem_id='face_tags_panel') as face_tags_panel:
@@ -241,6 +263,12 @@ with shared.gradio_root:
                 enhance_checkbox = gr.Checkbox(label='Enhance', value=modules.config.default_enhance_checkbox, container=False, elem_classes='min_check')
                 advanced_checkbox = gr.Checkbox(label='Advanced', value=modules.config.default_advanced_checkbox, container=False, elem_classes='min_check')
             # Revive: one-click face consistency + named face library
+            with gr.Row(elem_classes='advanced_check_row'):
+                blur_nsfw_checkbox = gr.Checkbox(label='Blur NSFW previews', value=False, container=False,
+                                                 elem_classes='min_check')
+            blur_nsfw_checkbox.change(lambda x: None, inputs=blur_nsfw_checkbox, outputs=None, queue=False,
+                                      show_progress=False,
+                                      _js='(x)=>{document.body.classList.toggle("rv-blur-previews", !!x); return x;}')
             with gr.Row(elem_classes='advanced_check_row'):
                 keep_face_checkbox = gr.Checkbox(label='Keep this face', value=False, container=False,
                                                  elem_classes='min_check')
@@ -800,6 +828,64 @@ with shared.gradio_root:
 
                 with gr.Row():
                     refresh_files = gr.Button(label='Refresh', value='\U0001f504 Refresh All Files', variant='secondary', elem_classes='refresh_button')
+            # Revive: benchmark / "Will it run?"
+            with gr.Tab(label='Benchmark'):
+                bench_hw = gr.Markdown(value=benchmark.hardware_text())
+                bench_models = gr.Dropdown(label='Models to test (empty = all installed)', multiselect=True,
+                                           choices=modules.config.model_filenames, value=[])
+                with gr.Row():
+                    bench_size = gr.Radio(label='Test size', choices=[512, 768], value=768)
+                    bench_steps = gr.Slider(label='Steps', minimum=2, maximum=12, step=1, value=6)
+                with gr.Row():
+                    bench_run = gr.Button(value='Run benchmark', variant='primary')
+                    bench_cancel = gr.Button(value='Cancel')
+                    bench_refresh = gr.Button(value='Refresh table')
+                bench_status = gr.Markdown(value='')
+                bench_table = gr.Dataframe(headers=benchmark.TABLE_HEADERS, value=benchmark.build_table(),
+                                           interactive=False, wrap=True)
+                gr.Markdown('<small>Each installed checkpoint gets a short test render with a fixed seed. '
+                            'Rating: 🟢 ≤ 2 s/it, 🟡 ≤ 6 s/it, 🔴 slower (GPU). Results are saved to '
+                            '<code>benchmark_results.json</code>. Do not generate images while a benchmark runs.</small>')
+
+                def bench_run_clicked(models, size, steps):
+                    if not models:
+                        models = [m for m in modules.config.model_filenames
+                                  if benchmark._model_path(m) is not None]
+                    if not models:
+                        yield benchmark.build_table(), 'No installed checkpoints found.'
+                        return
+                    for table, status in benchmark.run_benchmarks(models, size, steps):
+                        yield (table if table is not None else benchmark.build_table()), status
+
+                bench_run.click(bench_run_clicked, inputs=[bench_models, bench_size, bench_steps],
+                                outputs=[bench_table, bench_status])
+                bench_cancel.click(lambda: (benchmark.request_cancel(), 'Cancelling after the current step ...')[1],
+                                   outputs=bench_status, queue=False, show_progress=False)
+                bench_refresh.click(lambda: (benchmark.build_table(), benchmark.hardware_text(),
+                                             gr.update(choices=modules.config.model_filenames)),
+                                    outputs=[bench_table, bench_hw, bench_models], queue=False, show_progress=False)
+
+            # Revive: expression pack from a saved face
+            with gr.Tab(label='Expressions'):
+                with gr.Row():
+                    expr_face = gr.Dropdown(label='Saved face', choices=face_library.list_faces(), value=None, scale=3)
+                    expr_refresh = gr.Button(value='\U0001f504', scale=0, min_width=40)
+                expr_upload = grh.Image(label='Or upload a face', source='upload', type='numpy', height=200)
+                expr_choices = gr.CheckboxGroup(label='Expressions', choices=list(expressions.EXPRESSIONS.keys()),
+                                                value=list(expressions.EXPRESSIONS.keys()))
+                expr_extra = gr.Textbox(label='Extra description (optional)', placeholder='e.g. studio portrait, plain background')
+                expr_strength = gr.Slider(label='Face strength', minimum=0.0, maximum=1.5, step=0.01, value=0.8)
+                with gr.Row():
+                    expr_run = gr.Button(value='Generate expression pack', variant='primary')
+                    expr_cancel = gr.Button(value='Cancel')
+                expr_status = gr.Markdown(value='')
+                expr_gallery = gr.Gallery(label='Expression pack', show_label=True, columns=4, height=420)
+                gr.Markdown('<small>Uses the current model and settings plus <b>Keep this face</b>. Packs are saved to '
+                            '<code>outputs/expressions/&lt;face&gt;/</code> with a <code>manifest.json</code>. '
+                            'Later this can be swapped for LivePortrait-style expression transfer.</small>')
+                expr_refresh.click(lambda: gr.update(choices=face_library.list_faces()), outputs=expr_face,
+                                   queue=False, show_progress=False)
+
             with gr.Tab(label='Advanced'):
                 guidance_scale = gr.Slider(label='Guidance Scale', minimum=1.0, maximum=30.0, step=0.01,
                                            value=modules.config.default_cfg_scale,
@@ -1154,6 +1240,30 @@ with shared.gradio_root:
         metadata_import_button.click(trigger_metadata_import, inputs=[metadata_input_image, state_is_generating], outputs=load_data_outputs, queue=False, show_progress=True) \
             .then(style_sorter.sort_styles, inputs=style_selections, outputs=style_selections, queue=False, show_progress=False)
 
+
+        expr_run.click(expressions.generate_pack,
+                       inputs=[expr_face, expr_upload, expr_choices, expr_extra, expr_strength,
+                               base_model, style_selections, aspect_ratios_selection, sampler_name,
+                               scheduler_name, guidance_scale],
+                       outputs=[expr_gallery, expr_status])
+        expr_cancel.click(lambda: (expressions.request_cancel(), 'Cancelling after the current image ...')[1],
+                          outputs=expr_status, queue=False, show_progress=False)
+
+        def variations_prepare(img, mode, count, new_style, style, styles_now):
+            if img is None:
+                return (gr.update(),) * 7
+            styles_new = list(styles_now or [])
+            if new_style and style and style not in styles_new:
+                styles_new = styles_new + [style]
+            return (gr.update(value=True), gr.update(value=img), mode, 'uov', int(count), styles_new,
+                    gr.update(visible=True))
+
+        var_go.click(variations_prepare,
+                     inputs=[var_image, var_mode, var_count, var_new_style, var_style, style_selections],
+                     outputs=[input_image_checkbox, uov_input_image, uov_method, current_tab, image_number,
+                              style_selections, image_input_panel],
+                     queue=False, show_progress=False) \
+            .then(fn=lambda: None, _js='()=>{const p=document.getElementById("variations_panel"); if(p && p.querySelector("img")){document.getElementById("generate_button").click();}}')
 
         # Revive: face tagging logic
         def _ft_to_numpy(item):
