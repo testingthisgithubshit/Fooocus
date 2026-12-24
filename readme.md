@@ -43,6 +43,15 @@ If you already have an older default model (e.g. Juggernaut XL v8), Fooocus keep
 
 **Bug fixes ported from open upstream PRs** (thanks to their authors): Starlette/Gradio template fix (#4173), safe metadata parsing with `ast.literal_eval` instead of `eval` (#4207), quoted metadata values (#4226), fit-mode resize padding (#4235), offload fix (#3263). Also credits to the community forks [RuinedFooocus](https://github.com/runew0lf/RuinedFooocus) and [FooocusPlus](https://github.com/DavidDragonsage/FooocusPlus), which showed modern dependency stacks working with the Fooocus UI, and to [mashb1t](https://github.com/mashb1t) for maintaining Fooocus.
 
+**Face tags (Facebook-style)**
+* A collapsible **Face tags** panel under the gallery. After each generation, and when you upload an image to an image input, faces are detected on the CPU with the RetinaFace model Fooocus already uses for FaceSwap. The image is shown with numbered boxes.
+* If a face matches a saved face in your face library, its name is shown as a tag, with a **Correct to** dropdown to fix it. Otherwise the row asks **Who's this?** with a name box and **Save face**, which stores the face crop in `faces/<name>/`. **Use this face** turns on *Keep this face* with that face.
+* Face matching uses OpenCV's SFace recognition model (Apache-2.0, about 37 MB). The repo has no recognition model of its own, so this one is downloaded once on first use into `models/face_recognition/`. The cosine similarity threshold is 0.363, OpenCV's recommended value.
+* The **Auto-detect faces** checkbox in the panel turns it off. Detection runs after generation finishes, in a separate step, so it does not change generation itself.
+
+**System meters**
+* A compact row above the preview shows CPU %, RAM used/total, GPU name, GPU utilization % and VRAM used/total, refreshed every 1.5 s. GPU stats come from NVML (`nvidia-ml-py`), with a `torch.cuda` fallback for memory; without an NVIDIA GPU it shows "GPU none detected".
+
 **UI**: same layout, slightly cleaner styling (rounded panels, cleaner fonts, clearer Generate button).
 
 ### Install and run on Windows (Revive fork)
