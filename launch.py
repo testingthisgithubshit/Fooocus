@@ -1,6 +1,12 @@
 import os
 import ssl
 import sys
+import mimetypes
+
+# Windows can map .js to text/plain in the registry, which makes Gradio's page load blank.
+mimetypes.add_type('application/javascript', '.js')
+mimetypes.add_type('application/javascript', '.mjs')
+mimetypes.add_type('text/css', '.css')
 
 print('[System ARGV] ' + str(sys.argv))
 
