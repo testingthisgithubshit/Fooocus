@@ -848,14 +848,20 @@ with shared.gradio_root:
                             '<code>benchmark_results.json</code>. Do not generate images while a benchmark runs.</small>')
 
                 def bench_run_clicked(models, size, steps):
-                    if not models:
-                        models = [m for m in modules.config.model_filenames
-                                  if benchmark._model_path(m) is not None]
-                    if not models:
-                        yield benchmark.build_table(), 'No installed checkpoints found.'
-                        return
-                    for table, status in benchmark.run_benchmarks(models, size, steps):
-                        yield (table if table is not None else benchmark.build_table()), status
+                    try:
+                        if not models:
+                            models = [m for m in modules.config.model_filenames
+                                      if benchmark._model_path(m) is not None]
+                        if not models:
+                            yield benchmark.build_table(), 'No installed checkpoints found.'
+                            return
+                        for table, status in benchmark.run_benchmarks(models, size, steps):
+                            yield (table if table is not None else benchmark.build_table()), status
+                    except Exception as e:
+                        import traceback
+                        print('[Benchmark] UI handler failed')
+                        traceback.print_exc()
+                        yield benchmark.build_table(), 'Benchmark failed: ' + (str(e)[:300] or e.__class__.__name__)
 
                 bench_run.click(bench_run_clicked, inputs=[bench_models, bench_size, bench_steps],
                                 outputs=[bench_table, bench_status])

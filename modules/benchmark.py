@@ -115,7 +115,8 @@ class _StepTimer:
         self.times = []
         self.last = None
 
-    def __call__(self, step, x0, x, total_steps):
+    def __call__(self, step, x0, x, total_steps, preview=None):
+        # Fooocus calls preview callbacks with 5 arguments (step, x0, x, total_steps, preview).
         now = time.perf_counter()
         if self.last is not None:
             self.times.append(now - self.last)
@@ -174,11 +175,14 @@ def benchmark_model(name: str, size: int = 768, steps: int = 6, seed: int = 1234
         if _cancel.is_set():
             res['status'] = 'cancelled'
     except Exception as e:
+        import traceback
         msg = str(e)
         if _cancel.is_set() or 'interrupt' in msg.lower():
             res['status'] = 'cancelled'
         else:
-            res['status'] = 'failed: ' + msg[:160]
+            print('[Benchmark] failed for', name)
+            traceback.print_exc()
+            res['status'] = 'failed: ' + (msg[:160] or e.__class__.__name__)
     finally:
         stop_monitor.set()
         ram_peak[0] = max(ram_peak[0], psutil.Process().memory_info().rss)
@@ -186,8 +190,25 @@ def benchmark_model(name: str, size: int = 768, steps: int = 6, seed: int = 1234
     return res
 
 
+def _safe_table(hw=None):
+    try:
+        return build_table(hw)
+    except Exception:
+        import traceback
+        print('[Benchmark] could not build results table')
+        traceback.print_exc()
+        return []
+
+
 def run_benchmarks(models, size=768, steps=6, progress=None):
-    """Generator yielding (table_rows, status_text) after each model."""
+    """Generator yielding (table_rows, status_text).
+
+    Gradio 3.41.2's queue calls the app through an httpx client with a 5 second timeout.
+    A generator that blocks longer than that before yielding makes the UI show a bare
+    "Error" with no traceback. Yield immediately, then keep yielding about once a second
+    while a model is loading or sampling.
+    """
+    import traceback
     if not _running.acquire(blocking=False):
         yield None, 'A benchmark is already running.'
         return
@@ -195,22 +216,54 @@ def run_benchmarks(models, size=768, steps=6, progress=None):
         _cancel.clear()
         hw = hardware_info()
         data = load_results()
-        data.setdefault('hardware', hw)
         data['hardware'] = hw
         data.setdefault('results', {})
         models = [m for m in models if m and m != 'None']
+        yield _safe_table(hw), 'Starting benchmark...'
         for i, name in enumerate(models):
             if _cancel.is_set():
                 break
             if progress:
                 progress(i / max(len(models), 1), f'Benchmarking {name} ...')
-            r = benchmark_model(name, size=int(size), steps=int(steps))
-            r['rating'] = rate(r['seconds_per_it'], r['peak_vram_gb'], hw) if r['status'] == 'ok' else r['status']
+            holder = {}
+
+            def _job(model_name=name):
+                try:
+                    holder['r'] = benchmark_model(model_name, size=int(size), steps=int(steps))
+                except Exception as e:
+                    print('[Benchmark] unexpected error for', model_name)
+                    traceback.print_exc()
+                    holder['r'] = {
+                        'model': model_name, 'status': 'failed: ' + (str(e)[:160] or e.__class__.__name__),
+                        'seconds_per_it': None, 'total_seconds': None, 'load_seconds': None,
+                        'peak_vram_gb': None, 'peak_ram_gb': None,
+                    }
+
+            t0 = time.perf_counter()
+            th = threading.Thread(target=_job, daemon=True)
+            th.start()
+            while th.is_alive():
+                th.join(1.0)
+                if th.is_alive():
+                    elapsed = time.perf_counter() - t0
+                    yield _safe_table(hw), f'{i + 1}/{len(models)}: benchmarking {name} ... {elapsed:.0f}s'
+            r = holder.get('r') or {'model': name, 'status': 'failed: no result', 'seconds_per_it': None,
+                                    'total_seconds': None, 'load_seconds': None, 'peak_vram_gb': None,
+                                    'peak_ram_gb': None}
+            r['rating'] = rate(r.get('seconds_per_it'), r.get('peak_vram_gb'), hw) if r.get('status') == 'ok' else r.get('status', 'failed')
             data['results'][name] = r
-            save_results(data)
-            yield build_table(hw), f'{i + 1}/{len(models)}: {name} -> {r["rating"]}'
+            try:
+                save_results(data)
+            except Exception:
+                print('[Benchmark] could not save results')
+                traceback.print_exc()
+            yield _safe_table(hw), f'{i + 1}/{len(models)}: {name} -> {r["rating"]}'
         status = 'Cancelled.' if _cancel.is_set() else 'Benchmark finished.'
-        yield build_table(hw), status
+        yield _safe_table(hw), status
+    except Exception as e:
+        print('[Benchmark] handler failed')
+        traceback.print_exc()
+        yield _safe_table(), 'Benchmark failed: ' + (str(e)[:300] or e.__class__.__name__)
     finally:
         _running.release()
 
