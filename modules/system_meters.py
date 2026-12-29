@@ -102,7 +102,7 @@ METERS_JS = """
   }
   setTimeout(tick, 1500);
 })();
-<\/script>
+</script>
 """
 
 
