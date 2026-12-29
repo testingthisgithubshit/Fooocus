@@ -102,6 +102,48 @@ To reuse the official Windows package's embedded Python instead, replace its `Fo
 ```
 
 
+### AMD Radeon GPUs (ROCm) on Windows
+
+Fooocus runs on AMD Radeon GPUs with AMD's official ROCm builds of PyTorch (built by [TheRock](https://github.com/ROCm/TheRock)). Install the latest [AMD Adrenalin driver](https://www.amd.com/en/support/download/drivers.html) first, and use Python 3.12.
+
+Each AMD GPU family has a `gfx` target. Find yours with `clinfo | findstr gfx`, or use this table (from [Wan2GP's AMD installation guide](https://github.com/deepbeepmeep/Wan2GP/blob/main/docs/AMD-INSTALLATION.md)):
+
+| Family | Target | Example GPUs |
+|---|---|---|
+| RDNA 4 | gfx1201 | RX 9070 XT, RX 9070, Radeon AI PRO R9700 |
+| RDNA 4 | gfx1200 | RX 9060 XT, RX 9060 |
+| RDNA 3.5 | gfx1151 | Ryzen AI Max (Strix Halo) |
+| RDNA 3.5 | gfx1150 | Radeon 890M / 880M |
+| RDNA 3.5 | gfx1152 | Ryzen AI 7 350 |
+| RDNA 3.5 | gfx1153 | Radeon 820M |
+| RDNA 3 | gfx1100 | RX 7900 XTX, RX 7900 XT, RX 7900 GRE |
+| RDNA 3 | gfx1101 | RX 7800 XT, RX 7700 XT |
+| RDNA 3 | gfx1102 | RX 7600 XT, RX 7600 |
+| RDNA 3 | gfx1103 | Radeon 780M / 760M |
+| RDNA 2 | gfx1030 | RX 6950 XT, RX 6900 XT, RX 6800 XT, RX 6800 |
+| RDNA 2 | gfx1031 | RX 6750 XT, RX 6700 XT |
+| RDNA 2 | gfx1032 | RX 6650 XT, RX 6600 XT, RX 6600 |
+| RDNA 2 | gfx1034 | RX 6500 XT |
+| RDNA 2 | gfx1035 | Radeon 680M |
+
+In the Fooocus folder, with the virtual environment active, install ROCm PyTorch instead of the NVIDIA build from step 3 above. Replace `gfx1200` with your target:
+```
+pip install "torch[device-gfx1200]==2.13.0+rocm10.0.0" "torchvision[device-gfx1200]==0.28.0+rocm10.0.0" --index-url https://stable.repo.amd.com/rocm/whl-next/
+pip install -r requirements_versions.txt
+python -c "import torch; print(torch.__version__, torch.cuda.is_available(), torch.cuda.get_device_name(0))"
+```
+Use `--index-url` exactly as shown: with `--extra-index-url`, pip can pick the CPU-only PyTorch from PyPI instead. The check should print a version ending in `+rocm...`, `True` and your card's name ("cuda" in this check is just PyTorch's device name and also applies to AMD). Then start with `python launch.py`.
+
+**AMD defaults added by Revive** (NVIDIA behaviour is unchanged):
+
+* **bf16 VAE on RDNA 3 / RDNA 4.** The VAE (which turns the result into an image) ran in fp32 on AMD, which uses a lot of memory and time. On RDNA 3 and RDNA 4 cards that support bf16 it now runs in bf16, like on recent NVIDIA cards. Older AMD cards (RDNA 2) keep fp32. If a bf16/fp16 decode produces NaN/Inf values, the VAE switches to fp32 and decodes again, and stays in fp32. `--vae-in-fp32`, `--vae-in-bf16` and `--vae-in-fp16` still override this, and the fp32 retry is skipped when you force a VAE dtype. The startup log shows `[ROCm] VAE dtype: ...`.
+* **Tiled VAE decode before running out of memory.** If the estimated memory for a full VAE decode is more than the free VRAM, the decode is done in tiles straight away instead of failing first and retrying. The retry on out-of-memory is kept.
+* **No always-offload on cards with 12 GB or more.** Upstream Fooocus moves models out of VRAM after every use ("Always offload VRAM"), which costs time on large cards. When the GPU has 12 GB or more of VRAM, this is now turned off automatically. `--always-offload-from-vram` forces the old behaviour, and `--disable-offload-from-vram` still forces it off on any card. Smaller cards keep the upstream default. The startup log shows `[Memory] Always offload from VRAM: on/off (...)`.
+* **Faster attention.** ROCm PyTorch keeps its faster AOTriton attention kernels (memory-efficient / flash) off on some AMD cards unless `TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL=1` is set. On a ROCm build of PyTorch, Fooocus now sets it before PyTorch loads, unless you already set it yourself. `--no-rocm-experimental-attention` opts out. The warning "Mem Efficient attention on Current AMD GPU is still experimental" is hidden.
+* **Shorter first-run warm-up.** On a ROCm build, `MIOPEN_FIND_MODE=FAST` is set if you have not set it, so MIOpen (AMD's convolution library) picks kernels by heuristic instead of benchmarking them the first time a new size is used. `cudnn.benchmark` stays off.
+
+**Benchmark changes:** a **Warm-up first** checkbox (on by default) runs 1 step at 512 px before the timed render, and its time is shown in **Warm-up s** but not counted. **s/it** covers sampling only, **VAE decode s** shows the decode separately, and **Peak VRAM reserved GB** shows `max_memory_reserved` next to **Peak VRAM GB** (`max_memory_allocated`). Peak memory is reset for each model, after the warm-up.
+
 [>>> Click Here to Install Fooocus <<<](#download)
 
 Fooocus is an image generating software (based on [Gradio](https://www.gradio.app/) <a href='https://github.com/gradio-app/gradio'><img src='https://img.shields.io/github/stars/gradio-app/gradio'></a>).
