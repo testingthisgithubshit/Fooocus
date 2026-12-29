@@ -227,11 +227,28 @@ class VAE:
         samples /= 3.0
         return samples
 
-    def decode(self, samples_in):
+    def _revive_decode_once(self, samples_in):
+        """Regular decode, switching to tiled decode up front when free VRAM is too small, or on OOM."""
         try:
             memory_used = self.memory_used_decode(samples_in.shape, self.vae_dtype)
             model_management.load_models_gpu([self.patcher], memory_required=memory_used)
             free_memory = model_management.get_free_memory(self.device)
+
+            # Revive: avoid running into OOM (slow, and fragments VRAM) by tiling before decoding
+            # when the estimated full decode does not fit in free VRAM.
+            tiled_first = False
+            try:
+                from modules.rocm_env import should_tile_decode
+                dev = self.device
+                is_gpu = hasattr(dev, 'type') and dev.type in ('cuda', 'xpu') and not model_management.cpu_mode()
+                tiled_first = should_tile_decode(memory_used, free_memory, is_gpu=is_gpu)
+            except Exception:
+                tiled_first = False
+            if tiled_first:
+                print("VAE decode: free VRAM %.2f GB is below the estimated %.2f GB needed, using tiled VAE decoding."
+                      % (free_memory / 1024 ** 3, memory_used / 1024 ** 3))
+                return self.decode_tiled_(samples_in)
+
             batch_number = int(free_memory / memory_used)
             batch_number = max(1, batch_number)
 
@@ -242,6 +259,26 @@ class VAE:
         except model_management.OOM_EXCEPTION as e:
             print("Warning: Ran out of memory when regular VAE decoding, retrying with tiled VAE decoding.")
             pixel_samples = self.decode_tiled_(samples_in)
+        return pixel_samples
+
+    def decode(self, samples_in):
+        pixel_samples = self._revive_decode_once(samples_in)
+
+        # Revive: bf16/fp16 VAE decode can produce NaN/Inf (black or broken images) on some GPUs.
+        # Fall back to fp32 for this VAE from now on. Skipped when the user forced a VAE dtype.
+        if self.vae_dtype in (torch.bfloat16, torch.float16) and not getattr(self, '_revive_fp32_fallback_disabled', False) and not (model_management.args.vae_in_bf16 or model_management.args.vae_in_fp16):
+            try:
+                bad = not bool(torch.isfinite(pixel_samples).all())
+            except Exception:
+                bad = False
+            if bad:
+                print("Warning: VAE decode in %s produced NaN/Inf, switching the VAE to fp32 and decoding again."
+                      % str(self.vae_dtype).replace('torch.', ''))
+                self.vae_dtype = torch.float32
+                self.first_stage_model.to(torch.float32)
+                model_management.VAE_DTYPE = torch.float32
+                pixel_samples = self._revive_decode_once(samples_in)
+                pixel_samples = torch.nan_to_num(pixel_samples, nan=0.0, posinf=1.0, neginf=0.0)
 
         pixel_samples = pixel_samples.to(self.output_device).movedim(1,-1)
         return pixel_samples

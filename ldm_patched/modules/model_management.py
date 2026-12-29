@@ -1,9 +1,20 @@
+import os
 import psutil
 from enum import Enum
 from ldm_patched.modules.args_parser import args
 import ldm_patched.modules.utils
-import torch
 import sys
+import warnings
+
+# Revive: if this module is imported without launch.py, still set ROCm env vars before torch loads.
+try:
+    if "torch" not in sys.modules:
+        from modules.rocm_env import setup_rocm_env as _rv_setup_rocm_env
+        _rv_setup_rocm_env()
+except Exception:
+    pass
+
+import torch
 
 class VRAMState(Enum):
     DISABLED = 0    #No vram present: no need to move models to vram
@@ -175,34 +186,74 @@ elif not XFORMERS_IS_AVAILABLE and not args.attention_split and not args.attenti
     # is not installed. It is faster and uses less memory than the sub-quadratic fallback.
     ENABLE_PYTORCH_ATTENTION = True
 
+def is_rocm():
+    """True on AMD GPUs with a ROCm/HIP build of PyTorch (the device still shows as cuda:N)."""
+    if cpu_state != CPUState.GPU or directml_enabled:
+        return False
+    return bool(getattr(torch.version, "hip", None))
+
+
+def get_rocm_arch():
+    try:
+        return getattr(torch.cuda.get_device_properties(torch.cuda.current_device()), "gcnArchName", "") or ""
+    except Exception:
+        return ""
+
+
+if is_rocm():
+    # The warning is printed once per process when AOTriton kernels are disabled; keep the log clean.
+    warnings.filterwarnings("ignore", message=".*Mem Efficient attention on Current AMD GPU is still experimental.*")
+    warnings.filterwarnings("ignore", message=".*flash attention on Current AMD GPU is still experimental.*")
+    try:
+        print("[ROCm] GPU arch: %s, AOTriton experimental attention: %s" % (
+            get_rocm_arch() or "unknown",
+            "on" if os.environ.get("TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL") == "1" else "off"))
+    except Exception:
+        pass
+
 VAE_DTYPE = torch.float32
 
+_rv_nvidia = False
+_rv_nvidia_major = None
+_rv_bf16 = False
 try:
     if is_nvidia():
         torch_version = torch.version.__version__
         if int(torch_version[0]) >= 2:
             if ENABLE_PYTORCH_ATTENTION == False and args.attention_split == False and args.attention_quad == False:
                 ENABLE_PYTORCH_ATTENTION = True
-            if torch.cuda.is_bf16_supported() and torch.cuda.get_device_properties(torch.cuda.current_device()).major >= 8:
-                VAE_DTYPE = torch.bfloat16
+            _rv_nvidia = True
+            _rv_nvidia_major = torch.cuda.get_device_properties(torch.cuda.current_device()).major
+            _rv_bf16 = torch.cuda.is_bf16_supported()
     if is_intel_xpu():
         if args.attention_split == False and args.attention_quad == False:
             ENABLE_PYTORCH_ATTENTION = True
 except:
     pass
 
-if is_intel_xpu():
-    VAE_DTYPE = torch.bfloat16
+_rv_rocm = is_rocm()
+_rv_arch = ""
+if _rv_rocm:
+    _rv_arch = get_rocm_arch()
+    try:
+        _rv_bf16 = torch.cuda.is_bf16_supported()
+    except Exception:
+        _rv_bf16 = False
 
-if args.vae_in_cpu:
-    VAE_DTYPE = torch.float32
+try:
+    from modules.rocm_env import choose_vae_dtype as _rv_choose_vae_dtype
+    _rv_dtype_name = _rv_choose_vae_dtype(
+        is_nvidia=_rv_nvidia, is_rocm=_rv_rocm, arch=_rv_arch, bf16_supported=_rv_bf16,
+        nvidia_major=_rv_nvidia_major,
+        flag_fp16=bool(args.vae_in_fp16), flag_bf16=bool(args.vae_in_bf16), flag_fp32=bool(args.vae_in_fp32),
+        vae_in_cpu=bool(args.vae_in_cpu), is_intel_xpu=is_intel_xpu())
+except Exception as _rv_e:
+    print("[Revive] VAE dtype decision failed, using fp32:", _rv_e)
+    _rv_dtype_name = "fp32"
 
-if args.vae_in_fp16:
-    VAE_DTYPE = torch.float16
-elif args.vae_in_bf16:
-    VAE_DTYPE = torch.bfloat16
-elif args.vae_in_fp32:
-    VAE_DTYPE = torch.float32
+VAE_DTYPE = {"fp32": torch.float32, "fp16": torch.float16, "bf16": torch.bfloat16}[_rv_dtype_name]
+if _rv_rocm:
+    print("[ROCm] VAE dtype: %s (arch %s, bf16 supported: %s)" % (_rv_dtype_name, _rv_arch or "unknown", _rv_bf16))
 
 
 if ENABLE_PYTORCH_ATTENTION:
@@ -242,6 +293,18 @@ if cpu_state == CPUState.MPS:
 print(f"Set vram state to: {vram_state.name}")
 
 ALWAYS_VRAM_OFFLOAD = args.always_offload_from_vram
+
+try:
+    from modules.rocm_env import decide_offload as _rv_decide_offload
+    _rv_is_gpu = cpu_state == CPUState.GPU and not directml_enabled and torch.cuda.is_available()
+    ALWAYS_VRAM_OFFLOAD, _rv_offload_reason = _rv_decide_offload(
+        total_vram, _rv_is_gpu,
+        disable_flag=bool(getattr(args, "disable_offload_from_vram", False)),
+        # args.always_offload_from_vram is computed by args_manager, so look at the command line itself.
+        always_flag=("--always-offload-from-vram" in sys.argv))
+    print("[Memory] Always offload from VRAM: %s (%s)" % ("on" if ALWAYS_VRAM_OFFLOAD else "off", _rv_offload_reason))
+except Exception as _rv_e:
+    print("[Memory] offload decision failed, keeping default:", _rv_e)
 
 if ALWAYS_VRAM_OFFLOAD:
     print("Always offload VRAM")
