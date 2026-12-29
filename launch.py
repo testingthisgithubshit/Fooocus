@@ -3,6 +3,14 @@ import ssl
 import sys
 import mimetypes
 
+# Revive: AMD ROCm tweaks must be set before torch is imported (launch.py imports torch later).
+sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+try:
+    from modules.rocm_env import setup_rocm_env
+    setup_rocm_env()
+except Exception as _rocm_env_error:
+    print('[ROCm] environment setup skipped:', _rocm_env_error)
+
 # Windows can map .js to text/plain in the registry, which makes Gradio's page load blank.
 mimetypes.add_type('application/javascript', '.js')
 mimetypes.add_type('application/javascript', '.mjs')
