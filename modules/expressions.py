@@ -123,6 +123,8 @@ def generate_pack(face_name, uploaded_face, selected, extra_prompt, face_strengt
             saved_unet = pipeline.final_unet
             pipeline.final_unet = ip_adapter.patch_model(pipeline.final_unet, [face_task])
             try:
+                import modules.patch as _rv_patch
+                _rv_patch.ensure_patch_settings()  # sampling outside the async worker needs per-PID settings
                 imgs = pipeline.process_diffusion(
                     positive_cond=positive_cond, negative_cond=negative_cond, steps=steps or 30, switch=steps or 30,
                     width=width, height=height, image_seed=seed, callback=None,

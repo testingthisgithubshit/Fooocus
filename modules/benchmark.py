@@ -160,6 +160,8 @@ def benchmark_model(name: str, size: int = 768, steps: int = 6, seed: int = 1234
         negative = pipeline.clip_encode([''])
         timer = _StepTimer()
         t1 = time.perf_counter()
+        import modules.patch as _rv_patch
+        _rv_patch.ensure_patch_settings()  # sampling outside the async worker needs per-PID settings
         imgs = pipeline.process_diffusion(
             positive_cond=positive, negative_cond=negative, steps=steps, switch=steps,
             width=size, height=size, image_seed=seed, callback=timer,

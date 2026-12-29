@@ -511,3 +511,11 @@ def patch_all():
     build_loaded(torch, 'load')
 
     return
+
+
+def ensure_patch_settings(pid=None):
+    """Make sure the current process has PatchSettings (needed when sampling outside the async worker)."""
+    pid = os.getpid() if pid is None else pid
+    if pid not in patch_settings:
+        patch_settings[pid] = PatchSettings()
+    return patch_settings[pid]
