@@ -836,6 +836,8 @@ with shared.gradio_root:
                 with gr.Row():
                     bench_size = gr.Radio(label='Test size', choices=[512, 768], value=768)
                     bench_steps = gr.Slider(label='Steps', minimum=2, maximum=12, step=1, value=6)
+                    bench_warmup = gr.Checkbox(label='Warm-up first', value=True,
+                                               info='Runs 1 step at 512 px before timing (not counted), so first-run GPU kernel warm-up does not inflate the result.')
                 with gr.Row():
                     bench_run = gr.Button(value='Run benchmark', variant='primary')
                     bench_cancel = gr.Button(value='Cancel')
@@ -844,10 +846,12 @@ with shared.gradio_root:
                 bench_table = gr.Dataframe(headers=benchmark.TABLE_HEADERS, value=benchmark.build_table(),
                                            interactive=False, wrap=True)
                 gr.Markdown('<small>Each installed checkpoint gets a short test render with a fixed seed. '
-                            'Rating: 🟢 ≤ 2 s/it, 🟡 ≤ 6 s/it, 🔴 slower (GPU). Results are saved to '
+                            'Rating: 🟢 ≤ 2 s/it, 🟡 ≤ 6 s/it, 🔴 slower (GPU). s/it covers sampling only; '
+                            'VAE decode is shown separately. Peak VRAM is torch max_memory_allocated, '
+                            'Peak VRAM reserved is max_memory_reserved (what the PyTorch allocator holds). Results are saved to '
                             '<code>benchmark_results.json</code>. Do not generate images while a benchmark runs.</small>')
 
-                def bench_run_clicked(models, size, steps):
+                def bench_run_clicked(models, size, steps, warmup=True):
                     try:
                         if not models:
                             models = [m for m in modules.config.model_filenames
@@ -855,7 +859,7 @@ with shared.gradio_root:
                         if not models:
                             yield benchmark.build_table(), 'No installed checkpoints found.'
                             return
-                        for table, status in benchmark.run_benchmarks(models, size, steps):
+                        for table, status in benchmark.run_benchmarks(models, size, steps, warmup=warmup):
                             yield (table if table is not None else benchmark.build_table()), status
                     except Exception as e:
                         import traceback
@@ -863,7 +867,7 @@ with shared.gradio_root:
                         traceback.print_exc()
                         yield benchmark.build_table(), 'Benchmark failed: ' + (str(e)[:300] or e.__class__.__name__)
 
-                bench_run.click(bench_run_clicked, inputs=[bench_models, bench_size, bench_steps],
+                bench_run.click(bench_run_clicked, inputs=[bench_models, bench_size, bench_steps, bench_warmup],
                                 outputs=[bench_table, bench_status])
                 bench_cancel.click(lambda: (benchmark.request_cancel(), 'Cancelling after the current step ...')[1],
                                    outputs=bench_status, queue=False, show_progress=False)

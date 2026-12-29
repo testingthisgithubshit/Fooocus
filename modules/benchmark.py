@@ -110,6 +110,16 @@ def save_results(data: dict):
     os.replace(tmp, RESULTS_PATH)
 
 
+def _sync():
+    """Wait for queued GPU work so timings measure finished work (no-op on CPU)."""
+    try:
+        import torch
+        if torch.cuda.is_available():
+            torch.cuda.synchronize()
+    except Exception:
+        pass
+
+
 class _StepTimer:
     def __init__(self):
         self.times = []
@@ -117,6 +127,7 @@ class _StepTimer:
 
     def __call__(self, step, x0, x, total_steps, preview=None):
         # Fooocus calls preview callbacks with 5 arguments (step, x0, x, total_steps, preview).
+        _sync()
         now = time.perf_counter()
         if self.last is not None:
             self.times.append(now - self.last)
@@ -126,10 +137,44 @@ class _StepTimer:
             mm.interrupt_current_processing()
 
 
-def benchmark_model(name: str, size: int = 768, steps: int = 6, seed: int = 1234) -> dict:
+def _reset_peak_stats(hw):
+    """Reset per-model peak memory counters (allocated and reserved)."""
+    if hw['device'] != 'cuda':
+        return
+    import torch
+    try:
+        torch.cuda.synchronize()
+    except Exception:
+        pass
+    try:
+        torch.cuda.reset_peak_memory_stats()
+    except Exception:
+        try:
+            torch.cuda.reset_max_memory_allocated()
+            torch.cuda.reset_max_memory_reserved()
+        except Exception:
+            pass
+
+
+def _peak_stats(hw, res):
+    if hw['device'] != 'cuda':
+        return
+    import torch
+    try:
+        res['peak_vram_gb'] = round(torch.cuda.max_memory_allocated() / 1024 ** 3, 2)
+    except Exception:
+        pass
+    try:
+        res['peak_vram_reserved_gb'] = round(torch.cuda.max_memory_reserved() / 1024 ** 3, 2)
+    except Exception:
+        pass
+
+
+def benchmark_model(name: str, size: int = 768, steps: int = 6, seed: int = 1234, warmup: bool = True) -> dict:
     hw = hardware_info()
     res = {'model': name, 'size': size, 'steps': steps, 'seconds_per_it': None, 'total_seconds': None,
-           'load_seconds': None, 'peak_vram_gb': None, 'peak_ram_gb': None, 'status': 'ok',
+           'load_seconds': None, 'peak_vram_gb': None, 'peak_vram_reserved_gb': None, 'peak_ram_gb': None,
+           'vae_decode_seconds': None, 'warmup_seconds': None, 'warmup': bool(warmup), 'status': 'ok',
            'time': time.strftime('%Y-%m-%d %H:%M:%S')}
     if _model_path(name) is None:
         res['status'] = 'not downloaded'
@@ -147,33 +192,73 @@ def benchmark_model(name: str, size: int = 768, steps: int = 6, seed: int = 1234
     try:
         import torch
         import modules.default_pipeline as pipeline
-        if hw['device'] == 'cuda':
-            torch.cuda.reset_peak_memory_stats()
+        import modules.core as core
+        import modules.patch as _rv_patch
+        _rv_patch.ensure_patch_settings()  # sampling outside the async worker needs per-PID settings
+
+        _reset_peak_stats(hw)
         t0 = time.perf_counter()
         pipeline.refresh_everything(refiner_model_name='None', base_model_name=name, loras=[])
         pipeline.assert_model_integrity()
+        _sync()
         res['load_seconds'] = round(time.perf_counter() - t0, 2)
         if _cancel.is_set():
             res['status'] = 'cancelled'
             return res
         positive = pipeline.clip_encode(['a photo of a lighthouse on a cliff at sunset'])
         negative = pipeline.clip_encode([''])
+
+        # Time the VAE decode separately by wrapping core.decode_vae for this run only.
+        decode_times = []
+        orig_decode = core.decode_vae
+
+        def _timed_decode(*a, **k):
+            _sync()
+            td = time.perf_counter()
+            try:
+                return orig_decode(*a, **k)
+            finally:
+                _sync()
+                decode_times.append(time.perf_counter() - td)
+
+        def _render(w, h, n, callback):
+            core.decode_vae = _timed_decode
+            try:
+                return pipeline.process_diffusion(
+                    positive_cond=positive, negative_cond=negative, steps=n, switch=n,
+                    width=w, height=h, image_seed=seed, callback=callback,
+                    sampler_name='dpmpp_2m_sde_gpu', scheduler_name='karras', cfg_scale=5.0,
+                    disable_preview=True)
+            finally:
+                core.decode_vae = orig_decode
+
+        if warmup:
+            # One step at a small size so first-run kernel compilation / tuning (e.g. MIOpen on
+            # AMD ROCm) is not counted. Not included in any timing; peak stats are reset after it.
+            tw = time.perf_counter()
+            _render(512, 512, 1, None)
+            res['warmup_seconds'] = round(time.perf_counter() - tw, 2)
+            decode_times.clear()
+            if _cancel.is_set():
+                res['status'] = 'cancelled'
+                return res
+
+        _reset_peak_stats(hw)
         timer = _StepTimer()
+        _sync()
         t1 = time.perf_counter()
-        import modules.patch as _rv_patch
-        _rv_patch.ensure_patch_settings()  # sampling outside the async worker needs per-PID settings
-        imgs = pipeline.process_diffusion(
-            positive_cond=positive, negative_cond=negative, steps=steps, switch=steps,
-            width=size, height=size, image_seed=seed, callback=timer,
-            sampler_name='dpmpp_2m_sde_gpu', scheduler_name='karras', cfg_scale=5.0, disable_preview=True)
+        imgs = _render(size, size, steps, timer)
+        _sync()
         total = time.perf_counter() - t1
         res['total_seconds'] = round(total, 2)
+        decode_s = sum(decode_times)
+        res['vae_decode_seconds'] = round(decode_s, 2) if decode_times else None
         if timer.times:
+            # Intervals between step callbacks: sampling only, VAE decode happens after the last step.
             res['seconds_per_it'] = round(sum(timer.times) / len(timer.times), 3)
         else:
-            res['seconds_per_it'] = round(total / max(steps, 1), 3)
-        if hw['device'] == 'cuda':
-            res['peak_vram_gb'] = round(torch.cuda.max_memory_allocated() / 1024 ** 3, 2)
+            res['seconds_per_it'] = round(max(total - decode_s, 0) / max(steps, 1), 3)
+        _peak_stats(hw, res)
         if _cancel.is_set():
             res['status'] = 'cancelled'
     except Exception as e:
@@ -202,7 +287,7 @@ def _safe_table(hw=None):
         return []
 
 
-def run_benchmarks(models, size=768, steps=6, progress=None):
+def run_benchmarks(models, size=768, steps=6, progress=None, warmup=True):
     """Generator yielding (table_rows, status_text).
 
     Gradio 3.41.2's queue calls the app through an httpx client with a 5 second timeout.
@@ -231,7 +316,7 @@ def run_benchmarks(models, size=768, steps=6, progress=None):
 
             def _job(model_name=name):
                 try:
-                    holder['r'] = benchmark_model(model_name, size=int(size), steps=int(steps))
+                    holder['r'] = benchmark_model(model_name, size=int(size), steps=int(steps), warmup=bool(warmup))
                 except Exception as e:
                     print('[Benchmark] unexpected error for', model_name)
                     traceback.print_exc()
@@ -272,7 +357,8 @@ def run_benchmarks(models, size=768, steps=6, progress=None):
 
 RATING_ICON = {'green': '🟢 green', 'yellow': '🟡 yellow', 'red': '🔴 red'}
 
-TABLE_HEADERS = ['Model', 'Status / rating', 's/it', 'Total s', 'Load s', 'Peak VRAM GB', 'Peak RAM GB', 'Estimated fit', 'Size GB']
+TABLE_HEADERS = ['Model', 'Status / rating', 's/it', 'Total s', 'VAE decode s', 'Load s', 'Warm-up s',
+                 'Peak VRAM GB', 'Peak VRAM reserved GB', 'Peak RAM GB', 'Estimated fit', 'Size GB']
 
 
 def build_table(hw=None):
@@ -290,13 +376,16 @@ def build_table(hw=None):
         if r:
             rating = r.get('rating', '')
             rows.append([name, RATING_ICON.get(rating, rating), r.get('seconds_per_it'), r.get('total_seconds'),
-                         r.get('load_seconds'), r.get('peak_vram_gb'), r.get('peak_ram_gb'), estimate_fit(name, hw), size])
+                         r.get('vae_decode_seconds'), r.get('load_seconds'), r.get('warmup_seconds'),
+                         r.get('peak_vram_gb'), r.get('peak_vram_reserved_gb'), r.get('peak_ram_gb'),
+                         estimate_fit(name, hw), size])
         else:
-            rows.append([name, 'not benchmarked', None, None, None, None, None, estimate_fit(name, hw), size])
+            rows.append([name, 'not benchmarked', None, None, None, None, None, None, None, None,
+                         estimate_fit(name, hw), size])
     return rows
 
 
 def hardware_text() -> str:
     hw = hardware_info()
-    gpu = f"{hw['gpu_name']} ({hw['vram_total_gb']} GB VRAM)" if hw['gpu_name'] else 'no NVIDIA GPU (CPU mode)'
+    gpu = f"{hw['gpu_name']} ({hw['vram_total_gb']} GB VRAM)" if hw['gpu_name'] else 'no GPU detected (CPU mode)'
     return f"**This machine:** {hw['cpu_threads']} CPU threads, {hw['ram_total_gb']} GB RAM, GPU: {gpu}"
